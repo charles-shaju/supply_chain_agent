@@ -1,0 +1,8 @@
+beautifulsoup4
+langchain-groq
+langgraph
+openpyxl
+pandas
+playwright
+pydantic
+python-dotenv

@@ -13,14 +13,14 @@ def calculate_optimal_purchases(quotes: list[VendorQuote], bom_items: list[BOMIt
     selected = []
     vendor_shipping_charges = set()
 
-    for part_name, group in part_groups.items():
+    for group in part_groups.values():
         # Sort by unit price + estimated shipping
-        group.sort(key=lambda x: x.unit_price)
+        group.sort(key=lambda x: x.unit_price * x.required_quantity + x.shipping_cost)
         best_quote = group[0]
         selected.append(best_quote)
         vendor_shipping_charges.add((best_quote.vendor_name, best_quote.shipping_cost))
 
-    item_total = sum(q.unit_price for q in selected)
+    item_total = sum(q.unit_price * q.required_quantity for q in selected)
     shipping_total = sum(cost for _, cost in vendor_shipping_charges)
     
     # Identify items with no in-stock quotes

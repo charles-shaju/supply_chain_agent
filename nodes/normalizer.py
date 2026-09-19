@@ -1,12 +1,22 @@
+import os
 import re
 
-from langchain_ollama import ChatOllama
+from dotenv import load_dotenv
+from langchain_groq import ChatGroq
 
-from schemas import VendorQuote
+from schemas import NormalizationBatch
 
 
-llm = ChatOllama(model="llama3.2", temperature=0)
-structured_llm = llm.with_structured_output(VendorQuote)
+load_dotenv()
+
+llm = ChatGroq(
+    model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+    temperature=0,
+)
+batch_structured_llm = llm.with_structured_output(
+    NormalizationBatch,
+    method="json_mode",
+)
 
 
 def extract_price_float(raw_price_str: str) -> float:
@@ -14,48 +24,71 @@ def extract_price_float(raw_price_str: str) -> float:
     if not raw_price_str:
         return 0.0
 
-    cleaned = re.sub(r'[^\d.]', ' ', str(raw_price_str))
-    numbers = [float(n) for n in cleaned.split() if n.replace('.', '', 1).isdigit()]
+    matches = re.findall(r"\d[\d,]*(?:\.\d+)?", str(raw_price_str))
+    numbers = [float(value.replace(",", "")) for value in matches]
 
     valid_prices = [n for n in numbers if 20 <= n <= 100000]
     return valid_prices[0] if valid_prices else 0.0
 
 
-def normalize_quote(
-    raw_html: str,
+def normalize_quotes(
+    raw_products: list[dict],
     target_item: str,
     target_specs: str,
-    raw_price_input: str = "",
-) -> VendorQuote:
-    """Normalize scraped product data into a structured vendor quote."""
-    definite_price = extract_price_float(raw_price_input)
+) -> dict[str, tuple[str, str]]:
+    """Normalize all candidates for one BOM item in a single Groq request."""
+    if not raw_products:
+        return {}
 
+    candidates = [
+        {
+            "candidate_id": f"{product['vendor']}-{index}",
+            "title": product["title"],
+            "price": product["raw_price"],
+        }
+        for index, product in enumerate(raw_products)
+    ]
     prompt = f"""
-    Analyze the scraped product data for the requested item.
+    Compare these product candidates with the requested item and specifications.
     Requested Item: {target_item}
-    Requested Specifications: {target_specs}
-    Scraped Product Details: {raw_html}
+    Requested Specifications: {target_specs or "None; do not apply extra restrictions"}
+    Candidates: {candidates}
 
-    Task:
-    1. Extract a clean product title matching the item.
-    2. Determine if in_stock is true or false.
-    3. Set spec_confidence to 'High' or 'Low'.
+    Return one result for every candidate. Preserve each candidate_id exactly.
+    Set matched_title to the candidate's clean product title.
+    Set spec_confidence to High when the title matches the requested item.
+    If no extra specifications were provided, do not invent or require any.
+    If extra specifications were provided, use them as matching requirements.
+    Return only valid JSON in this shape:
+    {{"results": [
+      {{"candidate_id": "vendor-0", "matched_title": "...",
+        "spec_confidence": "High"}}
+    ]}}
+    Never use null values.
     """
 
     try:
-        quote = structured_llm.invoke(prompt)
-        quote.unit_price = definite_price
-        quote.in_stock = definite_price > 0
-        return quote
-    except Exception as e:
-        print(f"[Normalizer Fallback] Using deterministic values: {e}")
-        return VendorQuote(
-            vendor_name="",
-            part_name=target_item,
-            matched_title=target_item,
-            unit_price=definite_price,
-            in_stock=definite_price > 0,
-            shipping_cost=0.0,
-            url="",
-            spec_confidence="High" if definite_price > 0 else "Low"
-        )
+        batch = batch_structured_llm.invoke(prompt)
+        results = {
+            result.candidate_id: (
+                result.matched_title,
+                "High" if result.spec_confidence == "High" else "Low",
+            )
+            for result in batch.results
+        }
+        expected_ids = {candidate["candidate_id"] for candidate in candidates}
+        if set(results) != expected_ids:
+            raise ValueError(
+                f"Normalization response IDs did not match candidates: "
+                f"expected {expected_ids}, received {set(results)}"
+            )
+        return results
+    except Exception as exc:
+        print(f"[Normalizer Fallback] Batch failed for {target_item}: {exc}")
+        return {
+            candidate["candidate_id"]: (
+                candidate["title"],
+                "High" if extract_price_float(candidate["price"]) > 0 else "Low",
+            )
+            for candidate in candidates
+        }
