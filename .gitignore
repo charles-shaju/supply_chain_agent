@@ -1,0 +1,20 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Python environments and generated files
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Generated reports and debug captures
+*.xlsx
+*_debug.html
+
+# Editor and OS metadata
+.vscode/*.db
+.vscode/*.db-*
+.DS_Store
