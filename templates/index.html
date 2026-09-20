@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Component Sourcing</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <main class="shell">
+    <section class="hero">
+      <p class="eyebrow">COMPONENT SOURCING</p>
+      <h1>Find the best available component prices.</h1>
+      <p class="intro">Upload a BOM and compare live component costs across supported electronics vendors. Shipping is excluded from every calculation.</p>
+    </section>
+
+    <section class="card upload-card">
+      <form id="bom-form" action="{{ url_for('analyze') }}" method="post" enctype="multipart/form-data">
+        <label for="bom">BOM file</label>
+        <input id="bom" name="bom" type="file" accept=".csv,.xlsx,.xls" required>
+        <p class="hint">Headers are flexible and case-insensitive. Use any item/name/product/part header, quantity/qty, and optional specs/description. Price, rate, and amount columns are accepted too.</p>
+        <button id="analyze-button" type="submit">
+          <span class="button-label">Analyze components</span>
+          <span class="loading-state" aria-live="polite">
+            <span class="spinner" aria-hidden="true"></span> Analyzing…
+          </span>
+        </button>
+      </form>
+      <div class="format-example">
+        <strong>BOM format</strong>
+        <p>Your CSV or Excel file should look like this:</p>
+        <div class="example-table-wrap">
+        <table class="example-table">
+          <thead><tr><th>Items</th><th>Qty</th><th>Specifications</th><th>Rate</th><th>Amount</th></tr></thead>
+          <tbody>
+            <tr><td>NEMA 17 Stepper Motor</td><td>2</td><td>1.5A</td><td>—</td><td>—</td></tr>
+            <tr><td>512GB NVMe SSD</td><td>1</td><td>M.2 PCIe Gen3</td><td>—</td><td>—</td></tr>
+          </tbody>
+        </table>
+        </div>
+        <p class="hint">Examples accepted: <code>Name</code>, <code>Product</code>, <code>partNumber</code>, <code>QTY</code>, <code>specs</code>, <code>Rate</code>.</p>
+      </div>
+      {% if error %}<p class="error">{{ error }}</p>{% endif %}
+    </section>
+
+    {% if rows is not none %}
+    <section class="results-header">
+      <div>
+        <p class="eyebrow">RESULTS</p>
+        <h2>Component availability</h2>
+      </div>
+      <a class="button secondary" href="{{ url_for('download', result_id=result_id) }}">Download as Excel</a>
+    </section>
+    <div class="card table-wrap">
+      <table>
+        <thead><tr>
+          <th>Part Number</th><th>Description</th><th>Quantity</th>
+          <th>Vendor</th><th>Unit Price (INR)</th><th>Total Price (INR)</th>
+          <th>Availability Status</th><th>Confidence</th><th>Purchase Link</th>
+        </tr></thead>
+        <tbody>
+        {% for row in rows %}
+          <tr class="{{ 'oos' if row.availability == 'Out of Stock' else ('review' if row.availability == 'Specification Review' else '') }}">
+            <td>{{ row.part_number }}</td>
+            <td>{{ row.description }}</td>
+            <td>{{ row.quantity }}</td>
+            <td>{{ row.vendor }}</td>
+            <td>{{ "₹{:,.2f}".format(row.unit_price) if row.unit_price is not none else "—" }}</td>
+            <td>{{ "₹{:,.2f}".format(row.total_price) if row.total_price is not none else "—" }}</td>
+            <td><span class="badge">{{ row.availability }}</span></td>
+            <td>{{ row.confidence }}</td>
+            <td>{% if row.url %}<a href="{{ row.url }}" target="_blank" rel="noopener">Buy now ↗</a>{% else %}—{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <div class="total">Component cost total <strong>₹{{ "{:,.2f}".format(total) }}</strong></div>
+    </div>
+    <p class="note">Only component prices are included. Shipping, taxes, and other checkout charges are not included.</p>
+    {% endif %}
+  </main>
+  <script>
+    document.getElementById("bom-form").addEventListener("submit", function () {
+      const button = document.getElementById("analyze-button");
+      button.disabled = true;
+      button.classList.add("loading");
+    });
+  </script>
+</body>
+</html>

@@ -1,30 +1,61 @@
 import asyncio
+import re
 from bs4 import BeautifulSoup
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 from typing import List, Dict
 from urllib.parse import quote_plus
 
-async def fetch_page_html(url: str) -> str:
-    """Uses a headless browser to fetch HTML."""
+async def fetch_page_html(url: str, attempts: int = 2) -> str:
+    """Fetch page HTML with retries for slow or partially blocked vendor pages."""
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         context = await browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         )
         page = await context.new_page()
-        
+
+        async def handle_route(route):
+            if route.request.resource_type in {"image", "font", "media"}:
+                await route.abort()
+            else:
+                await route.continue_()
+
+        await page.route("**/*", handle_route)
         try:
-            # Load initial DOM structure rather than waiting for background network traffic to stop
-            await page.goto(url, wait_until="domcontentloaded", timeout=15000)
-            # Give dynamic scripts 2 seconds to render products
-            await page.wait_for_timeout(2000)
-            html = await page.content()
-            return html
-        except Exception as e:
-            print(f"Error fetching {url}: {e}")
-            return ""
+            for attempt in range(1, attempts + 1):
+                try:
+                    await page.goto(
+                        url,
+                        wait_until="domcontentloaded",
+                        timeout=30000,
+                    )
+                    await page.wait_for_timeout(1500)
+                    return await page.content()
+                except PlaywrightTimeoutError as exc:
+                    if attempt == attempts:
+                        # Some stores expose usable product markup before all
+                        # navigation events complete.
+                        try:
+                            html = await page.content()
+                            if html and len(html) > 500:
+                                print(
+                                    f"Timeout loading {url}; using partial page content"
+                                )
+                                return html
+                        except Exception:
+                            pass
+                        print(f"Timeout loading {url} after {attempts} attempts: {exc}")
+                    else:
+                        print(
+                            f"Retrying {url} after timeout "
+                            f"({attempt}/{attempts})"
+                        )
+        except Exception as exc:
+            print(f"Error fetching {url}: {exc}")
         finally:
             await browser.close()
+        return ""
 
 # ---------------- ROBU SCRAPER ---------------- #
 
@@ -138,6 +169,208 @@ async def scrape_robocraze(search_query: str) -> List[Dict]:
     print(f"Scraping Robocraze for: {search_query}")
     html = await fetch_page_html(url)
     return parse_robocraze_results(html, search_query) if html else []
+
+
+def _product_record(
+    vendor: str,
+    search_query: str,
+    title: str,
+    raw_price: str,
+    url: str,
+    in_stock: bool = True,
+) -> Dict:
+    return {
+        "vendor": vendor,
+        "search_query": search_query,
+        "title": title.strip(),
+        "raw_price": raw_price.strip() or "0",
+        "url": url,
+        "in_stock": in_stock,
+    }
+
+
+def parse_etstore_results(html: str, search_query: str) -> List[Dict]:
+    soup = BeautifulSoup(html, "html.parser")
+    products = []
+    seen_urls = set()
+    tokenize = lambda value: set(re.findall(r"[a-z]+|\d+", value.lower()))
+    query_terms = tokenize(search_query)
+
+    for link_elem in soup.select("a[href*='/products/']"):
+        title = link_elem.get_text(" ", strip=True)
+        if not title or not query_terms.intersection(tokenize(title)):
+            continue
+        url = link_elem.get("href", "")
+        if url.startswith("/"):
+            url = f"https://www.etstore.in{url}"
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+
+        card = link_elem
+        price_elem = None
+        for _ in range(8):
+            if card.parent is None:
+                break
+            card = card.parent
+            price_elem = card.select_one(
+                ".price-item--sale, .price-item--regular, .price__last, "
+                ".price, .money"
+            )
+            if price_elem:
+                break
+        products.append(
+            _product_record(
+                "etstore",
+                search_query,
+                title,
+                price_elem.get_text(" ", strip=True) if price_elem else "0",
+                url,
+                "sold out" not in card.get_text(" ", strip=True).lower(),
+            )
+        )
+        if len(products) >= 10:
+            break
+    return products
+
+
+async def scrape_etstore(search_query: str) -> List[Dict]:
+    url = f"https://www.etstore.in/search?q={quote_plus(search_query)}"
+    print(f"Scraping ET Store for: {search_query}")
+    html = await fetch_page_html(url)
+    return parse_etstore_results(html, search_query) if html else []
+
+
+def parse_amazon_results(html: str, search_query: str) -> List[Dict]:
+    soup = BeautifulSoup(html, "html.parser")
+    products = []
+    items = soup.select(
+        '[data-component-type="s-search-result"], div[data-asin]'
+    )
+    for item in items[:10]:
+        title_elem = item.select_one("h2 a span, h2 span")
+        link_elem = item.select_one(
+            "h2 a, a[href*='/dp/'], a[href*='/gp/product/']"
+        )
+        price_elem = item.select_one(".a-price")
+        if not title_elem:
+            continue
+        asin = item.get("data-asin", "")
+        url = f"https://www.amazon.in/dp/{asin}" if asin else ""
+        if not url and link_elem:
+            url = link_elem.get("href", "")
+        if url.startswith("/"):
+            url = f"https://www.amazon.in{url}"
+        availability = item.select_one(
+            "#availability, .a-color-price, .a-color-state"
+        )
+        availability_text = (
+            availability.get_text(" ", strip=True).lower()
+            if availability
+            else ""
+        )
+        explicitly_unavailable = any(
+            phrase in availability_text
+            for phrase in (
+                "currently unavailable",
+                "out of stock",
+                "temporarily out of stock",
+                "not available",
+            )
+        )
+        products.append(
+            _product_record(
+                "amazon",
+                search_query,
+                title_elem.get_text(" ", strip=True),
+                price_elem.get_text(" ", strip=True) if price_elem else "0",
+                url,
+                not explicitly_unavailable,
+            )
+        )
+    return products
+
+
+async def scrape_amazon(search_query: str) -> List[Dict]:
+    url = f"https://www.amazon.in/s?k={quote_plus(search_query)}"
+    print(f"Scraping Amazon.in for: {search_query}")
+    html = await fetch_page_html(url)
+    return parse_amazon_results(html, search_query) if html else []
+
+def parse_flyrobo_results(html: str, search_query: str) -> List[Dict]:
+    soup = BeautifulSoup(html, "html.parser")
+    products = []
+    for card in soup.select(".product-layout")[:10]:
+        title_elem = card.select_one(".name a, .name")
+        price_elem = card.select_one(".price-new, .price-normal, .price")
+        link_elem = card.select_one("a[href]")
+        if not title_elem or not link_elem:
+            continue
+        url = link_elem.get("href", "")
+        if url.startswith("/"):
+            url = f"https://www.flyrobo.in{url}"
+        products.append(
+            _product_record(
+                "flyrobo",
+                search_query,
+                title_elem.get_text(" ", strip=True),
+                price_elem.get_text(" ", strip=True) if price_elem else "0",
+                url,
+                "out of stock" not in card.get_text(" ", strip=True).lower(),
+            )
+        )
+    return products
+
+
+async def scrape_flyrobo(search_query: str) -> List[Dict]:
+    url = (
+        "https://www.flyrobo.in/catalogsearch/result/?q="
+        f"{quote_plus(search_query)}"
+    )
+    print(f"Scraping Flyrobo for: {search_query}")
+    html = await fetch_page_html(url)
+    return parse_flyrobo_results(html, search_query) if html else []
+
+
+def parse_sunrom_results(html: str, search_query: str) -> List[Dict]:
+    soup = BeautifulSoup(html, "html.parser")
+    products = []
+    query_tokens = set(re.findall(r"[a-z]+|\d+", search_query.lower()))
+    query_words = {token for token in query_tokens if not token.isdigit()}
+    for link_elem in soup.select("a[href^='/p/']")[:10]:
+        text = link_elem.get_text(" ", strip=True)
+        price_elem = link_elem.select_one(".pprice")
+        title_tokens = set(re.findall(r"[a-z]+|\d+", text.lower()))
+        if (
+            not text
+            or not price_elem
+            or not query_words.intersection(title_tokens)
+            or any(
+                token.isdigit() and token not in title_tokens
+                for token in query_tokens
+            )
+        ):
+            continue
+        url = f"https://www.sunrom.com{link_elem['href']}"
+        products.append(
+            _product_record(
+                "sunrom",
+                search_query,
+                text,
+                price_elem.get_text(" ", strip=True),
+                url,
+                "out of stock" not in text.lower(),
+            )
+        )
+    return products
+
+
+async def scrape_sunrom(search_query: str) -> List[Dict]:
+    url = f"https://www.sunrom.com/search/index?q={quote_plus(search_query)}"
+    print(f"Scraping Sunrom for: {search_query}")
+    html = await fetch_page_html(url)
+    return parse_sunrom_results(html, search_query) if html else []
+
 
 # ---------------- TEST RUN ---------------- #
 

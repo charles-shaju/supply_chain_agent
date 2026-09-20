@@ -33,6 +33,7 @@ class NormalizationBatch(BaseModel):
 
 class OptimizationPlan(BaseModel):
     selected_quotes: List[VendorQuote]
+    review_quotes: List[VendorQuote] = Field(default_factory=list)
     out_of_stock_items: List[BOMItem]
     total_item_cost: float
     total_shipping_cost: float

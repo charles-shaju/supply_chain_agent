@@ -15,20 +15,28 @@ def export_to_excel(
     
     ws.append(["Destination PIN Code", destination_pin_code])
     ws.append([
-        "Part Name", "Quantity", "Vendor", "Unit Price (INR)", "Item Total (INR)",
-        "Shipping (INR)", "Stock Status", "Confidence", "Product URL",
+        "Part Number", "Description", "Quantity", "Vendor", "Unit Price (INR)",
+        "Total Price (INR)", "Availability Status", "Confidence", "Purchase Link",
     ])
     red_fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
 
-    for q in plan.selected_quotes:
+    for q in plan.selected_quotes + plan.review_quotes:
         row = [
             q.part_name,
+            q.matched_title,
             q.required_quantity,
             q.vendor_name,
             q.unit_price,
-            q.unit_price * q.required_quantity,
-            q.shipping_cost,
-            "In Stock" if q.in_stock else "Out of Stock",
+            (
+                q.unit_price * q.required_quantity
+                if q.spec_confidence == "High"
+                else None
+            ),
+            (
+                "In Stock"
+                if q.spec_confidence == "High"
+                else "Specification Review"
+            ),
             q.spec_confidence,
             q.url,
         ]
@@ -36,8 +44,7 @@ def export_to_excel(
 
     ws.append([])
     ws.append(["Total Item Cost (INR)", plan.total_item_cost])
-    ws.append(["Total Shipping Cost (INR)", plan.total_shipping_cost])
-    ws.append(["Grand Total (INR)", plan.grand_total])
+    ws.append(["Component Cost Total (INR)", plan.total_item_cost])
     
     wb.save(output_file)
 
@@ -48,7 +55,11 @@ def export_to_excel(
     ws_oos.append(["Part Name", "Required Specs", "Status"])
 
     for oos in plan.out_of_stock_items:
-        row = [oos.part_name, oos.specs, "Pending Restock"]
+        row = [
+            oos.part_name,
+            oos.specs,
+            "No high-confidence in-stock match found",
+        ]
         ws_oos.append(row)
         # Highlight OOS entries in red
         for cell in ws_oos[ws_oos.max_row]:

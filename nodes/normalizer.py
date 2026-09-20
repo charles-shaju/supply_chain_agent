@@ -88,7 +88,7 @@ def normalize_quotes(
         return {
             candidate["candidate_id"]: (
                 candidate["title"],
-                "High" if extract_price_float(candidate["price"]) > 0 else "Low",
+                "Low",
             )
             for candidate in candidates
         }
