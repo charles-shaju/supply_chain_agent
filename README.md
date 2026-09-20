@@ -107,7 +107,7 @@ cd supply_chain_agent
 python -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-PLAYWRIGHT_BROWSERS_PATH=0 python -m playwright install --with-deps chromium
+PLAYWRIGHT_BROWSERS_PATH=0 python -m playwright install chromium
 ```
 
 On Windows, activate the environment with:
@@ -185,7 +185,9 @@ The repository includes [render.yaml](./render.yaml) for Render Blueprint deploy
 6. Deploy.
 
 The deployment installs Chromium into the same Python environment used by the
-application and starts:
+application and starts. Render's Python runtime supplies the system libraries
+needed by the browser, so the build does not use Playwright's `--with-deps`
+option:
 
 ```bash
 gunicorn --workers 1 --threads 1 --timeout 180 app:app
