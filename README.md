@@ -193,6 +193,10 @@ option:
 gunicorn --workers 1 --threads 1 --timeout 180 app:app
 ```
 
+Render health checks use `/`. The `/analyze` endpoint is intentionally
+`POST`-only because it expects an uploaded BOM file; opening `/analyze`
+directly with a browser or `GET` request returns HTTP 405 by design.
+
 `PLAYWRIGHT_BROWSERS_PATH=0` is intentional. It prevents a mismatch between
 the browser installed during the Render build and the browser path used by the
 runtime virtual environment.
