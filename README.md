@@ -107,7 +107,7 @@ cd supply_chain_agent
 python -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-playwright install --with-deps chromium
+PLAYWRIGHT_BROWSERS_PATH=0 python -m playwright install --with-deps chromium
 ```
 
 On Windows, activate the environment with:
@@ -184,11 +184,16 @@ The repository includes [render.yaml](./render.yaml) for Render Blueprint deploy
 5. Add `GROQ_API_KEY` as a secret environment variable.
 6. Deploy.
 
-The deployment installs Chromium and starts:
+The deployment installs Chromium into the same Python environment used by the
+application and starts:
 
 ```bash
 gunicorn --workers 1 --threads 1 --timeout 180 app:app
 ```
+
+`PLAYWRIGHT_BROWSERS_PATH=0` is intentional. It prevents a mismatch between
+the browser installed during the Render build and the browser path used by the
+runtime virtual environment.
 
 The single-worker setting is intentional because the current job and result stores are in memory:
 
