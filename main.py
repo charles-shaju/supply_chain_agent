@@ -6,7 +6,8 @@ import os
 import pandas as pd
 from pathlib import Path
 import re
-from typing import TypedDict, List, BinaryIO
+import math
+from typing import TypedDict, List, BinaryIO, Callable
 from langgraph.graph import StateGraph, START, END
 from schemas import BOMItem, VendorQuote, OptimizationPlan
 from tools.scrapers import (
@@ -27,8 +28,47 @@ def _is_candidate_relevant(title: str, requested_item: str) -> bool:
     tokenize = lambda value: re.findall(r"[a-z]+|\d+", value.lower())
     title_tokens = set(tokenize(title))
     requested_tokens = tokenize(requested_item)
+    requested_text = " ".join(requested_tokens)
+    requested_compact = re.sub(r"[^a-z0-9]", "", requested_item.lower())
+    title_lower = title.lower()
+    excluded_accessories = {
+        "heatsink",
+        "heatsinks",
+        "heat",
+        "sink",
+        "bracket",
+        "mount",
+        "cable",
+        "wire",
+        "filter",
+    }
+    if "driver" in requested_text and title_tokens & excluded_accessories:
+        return False
+    if requested_compact == "esp32" and (
+        title_tokens & {
+        "breakout",
+        "development",
+        "board",
+        "module",
+        "adapter",
+        }
+        or any(
+            phrase in title_lower
+            for phrase in ("breakout", "development board", "devkit")
+        )
+    ):
+        return False
     numeric_tokens = [token for token in requested_tokens if token.isdigit()]
-    if any(token not in title_tokens for token in numeric_tokens):
+    strict_numeric_tokens = [
+        token
+        for token in numeric_tokens
+        if not re.search(
+            rf"(?<![a-z]){re.escape(token)}(?![a-z])",
+            requested_item.lower(),
+        )
+        or "nema" in requested_text
+    ]
+    if any(token not in title_tokens for token in strict_numeric_tokens):
         return False
 
     word_tokens = [token for token in requested_tokens if not token.isdigit()]
@@ -43,7 +83,6 @@ def _is_candidate_relevant(title: str, requested_item: str) -> bool:
         "watertight": {"watertight", "waterproof", "sealed", "ip65", "ip66", "ip67", "ip68"},
         "waterproof": {"watertight", "waterproof", "sealed", "ip65", "ip66", "ip67", "ip68"},
     }
-    requested_text = " ".join(requested_tokens)
     for property_name, evidence_terms in required_properties.items():
         if property_name in requested_text and not (
             title_tokens & evidence_terms
@@ -52,11 +91,25 @@ def _is_candidate_relevant(title: str, requested_item: str) -> bool:
     return True
 
 
+def _pack_size(title: str) -> int:
+    title_lower = title.lower()
+    pack_matches = re.findall(
+        r"(?:pack|set)\s+of\s+(\d+)", title_lower
+    )
+    if pack_matches:
+        return max(1, int(pack_matches[-1]))
+    piece_matches = re.findall(
+        r"(\d+)\s*(?:pcs?|pieces?|units?)\b", title_lower
+    )
+    return max(1, int(piece_matches[-1])) if piece_matches else 1
+
+
 class SourcingState(TypedDict):
     bom_items: List[BOMItem]
     quotes: List[VendorQuote]
     final_plan: OptimizationPlan
     destination_pin_code: str
+    progress_callback: Callable[[int, int], None] | None
 
 def load_bom_items(source: str | Path | BinaryIO) -> List[BOMItem]:
     filename = getattr(source, "filename", "") or getattr(source, "name", "")
@@ -121,6 +174,25 @@ def load_bom_items(source: str | Path | BinaryIO) -> List[BOMItem]:
             return "input_price"
         return normalized or "unnamed_column"
 
+    def normalized_columns(frame: pd.DataFrame | list[object]) -> list[str]:
+        columns = frame.columns if isinstance(frame, pd.DataFrame) else frame
+        return [canonical_header(column) for column in columns]
+
+    # Some workbooks include a title or blank row above the actual headers.
+    # Detect a header row in the first few rows before applying aliases.
+    if "quantity" not in normalized_columns(df):
+        if hasattr(source, "seek"):
+            source.seek(0)
+        raw = pd.read_excel(source, header=None) if filename.lower().endswith(
+            (".xlsx", ".xls")
+        ) else pd.read_csv(source, header=None)
+        for row_index in range(min(10, len(raw))):
+            candidate = normalized_columns(raw.iloc[row_index].tolist())
+            if "part_name" in candidate and "quantity" in candidate:
+                df = raw.iloc[row_index + 1:].copy()
+                df.columns = raw.iloc[row_index].tolist()
+                break
+
     df = df.rename(columns={column: canonical_header(column) for column in df.columns})
     # Pandas may suffix repeated Excel headers (for example, Quantity.1).
     # Re-check the normalized names before validating required columns.
@@ -135,6 +207,15 @@ def load_bom_items(source: str | Path | BinaryIO) -> List[BOMItem]:
         if duplicate_columns.shape[1] > 1:
             df[column] = duplicate_columns.bfill(axis=1).iloc[:, 0]
             df = df.loc[:, ~((df.columns == column) & (df.columns.duplicated(keep="first")))]
+    # If a nonstandard quantity header survived, infer it from a numeric column.
+    if "quantity" not in df.columns and "part_name" in df.columns:
+        for column in df.columns:
+            if column == "part_name":
+                continue
+            numeric_values = pd.to_numeric(df[column], errors="coerce")
+            if numeric_values.notna().all():
+                df = df.rename(columns={column: "quantity"})
+                break
     required_columns = {"part_name", "quantity"}
     missing = required_columns - set(df.columns)
     if missing:
@@ -144,18 +225,48 @@ def load_bom_items(source: str | Path | BinaryIO) -> List[BOMItem]:
             f"Detected columns: {list(df.columns)}"
         )
 
-    items = [
-        BOMItem(
-            part_name=row["part_name"],
-            quantity=int(row["quantity"]),
-            specs=(
-                ""
-                if "specs" not in df.columns or pd.isna(row.get("specs"))
-                else str(row["specs"]).strip()
-            ),
+    df = df.dropna(how="all")
+    items: List[BOMItem] = []
+    for row_number, (_, row) in enumerate(df.iterrows(), start=2):
+        part_value = row["part_name"]
+        if pd.isna(part_value) or not str(part_value).strip():
+            continue
+
+        quantity_value = row["quantity"]
+        if pd.isna(quantity_value) or not str(quantity_value).strip():
+            raise ValueError(
+                f"Missing quantity for {str(part_value).strip()!r} "
+                f"on spreadsheet row {row_number}"
+            )
+        try:
+            quantity_number = float(quantity_value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Quantity for {str(part_value).strip()!r} on spreadsheet row "
+                f"{row_number} must be a positive whole number"
+            ) from exc
+        if not math.isfinite(quantity_number) or quantity_number <= 0:
+            raise ValueError(
+                f"Quantity for {str(part_value).strip()!r} on spreadsheet row "
+                f"{row_number} must be a positive whole number"
+            )
+        if not quantity_number.is_integer():
+            raise ValueError(
+                f"Quantity for {str(part_value).strip()!r} on spreadsheet row "
+                f"{row_number} must be a whole number"
+            )
+
+        items.append(
+            BOMItem(
+                part_name=str(part_value).strip(),
+                quantity=int(quantity_number),
+                specs=(
+                    ""
+                    if "specs" not in df.columns or pd.isna(row.get("specs"))
+                    else str(row["specs"]).strip()
+                ),
+            )
         )
-        for _, row in df.iterrows()
-    ]
     if not items:
         raise ValueError("The BOM file does not contain any items")
     return items
@@ -173,7 +284,8 @@ def ingest_bom_node(_state: SourcingState):
 async def scrape_vendors_node(state: SourcingState):
     all_quotes: List[VendorQuote] = []
     
-    for item in state["bom_items"]:
+    total_items = len(state["bom_items"])
+    for item_index, item in enumerate(state["bom_items"], start=1):
         print(f"\n[Agent] Fetching live data for: {item.part_name}")
         
         scraper_tasks = [
@@ -199,30 +311,44 @@ async def scrape_vendors_node(state: SourcingState):
             candidate_id = f"{raw['vendor']}-{index}"
             matched_title, confidence = normalized[candidate_id]
             definite_price = extract_price_float(raw["raw_price"])
+            if definite_price <= 0:
+                continue
+            pack_size = _pack_size(raw["title"])
+            required_packs = math.ceil(item.quantity / pack_size)
+            purchase_total = definite_price * required_packs
             quote = VendorQuote(
                 vendor_name=raw["vendor"],
                 part_name=item.part_name,
                 matched_title=matched_title,
-                unit_price=definite_price,
+                unit_price=purchase_total / item.quantity,
                 in_stock=raw["in_stock"],
                 shipping_cost=0.0,
                 url=raw["url"],
                 required_quantity=item.quantity,
+                pack_size=pack_size,
+                purchase_total=purchase_total,
                 spec_confidence=confidence,
             )
             # Retain scrapers' metadata
             all_quotes.append(quote)
-            
+        callback = state.get("progress_callback")
+        if callback:
+            callback(item_index, total_items)
+
     return {"quotes": all_quotes}
 
 
-async def source_bom(items: List[BOMItem]) -> OptimizationPlan:
+async def source_bom(
+    items: List[BOMItem],
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> OptimizationPlan:
     scraped = await scrape_vendors_node(
         {
             "bom_items": items,
             "quotes": [],
             "final_plan": None,
             "destination_pin_code": "",
+            "progress_callback": progress_callback,
         }
     )
     return calculate_optimal_purchases(scraped["quotes"], items)

@@ -21,14 +21,17 @@ def export_to_excel(
     red_fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
 
     for q in plan.selected_quotes + plan.review_quotes:
+        description = q.matched_title
+        if q.pack_size > 1:
+            description += f" (pack of {q.pack_size})"
         row = [
             q.part_name,
-            q.matched_title,
+            description,
             q.required_quantity,
             q.vendor_name,
             q.unit_price,
             (
-                q.unit_price * q.required_quantity
+                (q.purchase_total or q.unit_price * q.required_quantity)
                 if q.spec_confidence == "High"
                 else None
             ),

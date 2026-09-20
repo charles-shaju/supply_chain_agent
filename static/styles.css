@@ -19,6 +19,8 @@ input[type=file] { width: 100%; padding: 14px; border: 1px dashed #a9b8ce; borde
 .example-table th, .example-table td { padding: 8px; border: 1px solid #e3e9f2; }
 .example-table th { background: #f4f7fb; color: #60708b; text-transform: none; letter-spacing: 0; }
 button, .button { display: inline-block; border: 0; border-radius: 10px; padding: 12px 18px; background: #3478f6; color: white; font-weight: 750; cursor: pointer; }
+.progress-track { height: 5px; margin-top: 12px; border-radius: 99px; background: #e7edf6; overflow: hidden; }
+.progress-bar { width: 0; height: 100%; border-radius: inherit; background: #3478f6; transition: width .6s ease; }
 button:disabled { cursor: wait; opacity: .8; }
 .loading-state { display: none; align-items: center; gap: 8px; }
 button.loading .button-label { display: none; }
@@ -33,6 +35,13 @@ table { width: 100%; min-width: 850px; border-collapse: collapse; }
 th, td { padding: 15px 16px; text-align: left; border-bottom: 1px solid #edf0f5; }
 th { color: #71809a; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
 td { font-size: 14px; }
+.choice-cell { min-width: 220px; }
+.alternative-row { display: none; background: #faf9f4; }
+.alternative-row.visible { display: table-row; }
+.arrow-toggle { border: 0; background: transparent; color: #60708b; padding: 0 4px; font-size: 18px; line-height: 1; }
+.arrow-toggle.open { transform: rotate(180deg); }
+.alternative-select { max-width: 180px; padding: 7px; border: 1px solid #cbd6e6; border-radius: 7px; }
+.confirm-choice { padding: 7px 9px; margin-left: 4px; font-size: 12px; }
 tr.oos { background: #fff0f1; color: #8d2531; }
 tr.review { background: #fff8e5; color: #7a5712; }
 .badge { background: #e7f8ed; color: #17713b; border-radius: 99px; padding: 6px 9px; font-size: 12px; font-weight: 750; white-space: nowrap; }

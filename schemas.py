@@ -16,6 +16,8 @@ class VendorQuote(BaseModel):
     shipping_cost: float = Field(ge=0)
     url: str
     required_quantity: int = 1
+    pack_size: int = Field(default=1, gt=0)
+    purchase_total: float = Field(default=0, ge=0)
     spec_confidence: Literal["High", "Low"] = Field(
         description="'High' or 'Low' depending on spec alignment"
     )
@@ -33,6 +35,7 @@ class NormalizationBatch(BaseModel):
 
 class OptimizationPlan(BaseModel):
     selected_quotes: List[VendorQuote]
+    alternatives: dict[str, List[VendorQuote]] = Field(default_factory=dict)
     review_quotes: List[VendorQuote] = Field(default_factory=list)
     out_of_stock_items: List[BOMItem]
     total_item_cost: float

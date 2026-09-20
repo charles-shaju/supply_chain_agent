@@ -3,7 +3,7 @@ services:
     name: component-sourcing
     runtime: python
     buildCommand: pip install -r requirements.txt && playwright install --with-deps chromium
-    startCommand: gunicorn app:app
+    startCommand: gunicorn --workers 1 --threads 1 --timeout 180 app:app
     envVars:
       - key: GROQ_API_KEY
         sync: false

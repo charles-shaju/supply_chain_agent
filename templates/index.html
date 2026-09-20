@@ -25,6 +25,8 @@
             <span class="spinner" aria-hidden="true"></span> Analyzing…
           </span>
         </button>
+        <div class="progress-track" aria-hidden="true"><div id="progress-bar" class="progress-bar"></div></div>
+        <p id="progress-message" class="progress-message" aria-live="polite"></p>
       </form>
       <div class="format-example">
         <strong>BOM format</strong>
@@ -60,7 +62,7 @@
         </tr></thead>
         <tbody>
         {% for row in rows %}
-          <tr class="{{ 'oos' if row.availability == 'Out of Stock' else ('review' if row.availability == 'Specification Review' else '') }}">
+          <tr class="{{ 'oos' if row.availability == 'Out of Stock' else ('review' if row.availability == 'Specification Review' else '') }}" data-row-index="{{ loop.index0 }}">
             <td>{{ row.part_number }}</td>
             <td>{{ row.description }}</td>
             <td>{{ row.quantity }}</td>
@@ -68,22 +70,102 @@
             <td>{{ "₹{:,.2f}".format(row.unit_price) if row.unit_price is not none else "—" }}</td>
             <td>{{ "₹{:,.2f}".format(row.total_price) if row.total_price is not none else "—" }}</td>
             <td><span class="badge">{{ row.availability }}</span></td>
-            <td>{{ row.confidence }}</td>
-            <td>{% if row.url %}<a href="{{ row.url }}" target="_blank" rel="noopener">Buy now ↗</a>{% else %}—{% endif %}</td>
+            <td>{{ row.confidence }}{% if row.alternatives %}<button class="arrow-toggle" type="button" aria-label="Show alternatives">⌄</button>{% endif %}</td>
+            <td>{% if row.url %}<a href="{{ row.url }}" target="_blank" rel="noopener">Buy now ↗</a>{% else %}—{% endif %}
+              {% if row.availability == "Specification Review" %}<button class="confirm-review" type="button">Confirm</button>{% endif %}
+            </td>
           </tr>
+          {% set parent_index = loop.index0 %}
+          {% for alternative in row.alternatives %}
+          <tr class="alternative-row" data-parent-index="{{ parent_index }}">
+            <td>{{ row.part_number }}</td><td>{{ alternative.description }}</td><td>{{ row.quantity }}</td>
+            <td>{{ alternative.vendor }}</td>
+            <td>₹{{ "{:,.2f}".format(alternative.unit_price) }}</td>
+            <td>₹{{ "{:,.2f}".format(alternative.total_price) }}</td>
+            <td><span class="badge">Alternative</span></td><td>High</td>
+            <td><a href="{{ alternative.url }}" target="_blank" rel="noopener">Buy now ↗</a>
+              <button class="confirm-alternative" type="button">Confirm</button>
+            </td>
+          </tr>
+          {% endfor %}
         {% endfor %}
         </tbody>
       </table>
-      <div class="total">Component cost total <strong>₹{{ "{:,.2f}".format(total) }}</strong></div>
+      <div class="total">Component cost total <strong id="component-total">₹{{ "{:,.2f}".format(total) }}</strong></div>
     </div>
     <p class="note">Only component prices are included. Shipping, taxes, and other checkout charges are not included.</p>
     {% endif %}
   </main>
   <script>
-    document.getElementById("bom-form").addEventListener("submit", function () {
+    const form = document.getElementById("bom-form");
+    form.addEventListener("submit", function (event) {
       const button = document.getElementById("analyze-button");
       button.disabled = true;
       button.classList.add("loading");
+      const progress = document.getElementById("progress-bar");
+      const message = document.getElementById("progress-message");
+      progress.style.width = "2%";
+      message.textContent = "Starting analysis…";
+      {% if not job_id %}
+      return;
+      {% endif %}
+      event.preventDefault();
+      fetch(form.action, {method: "POST", body: new FormData(form)})
+        .then(response => response.text())
+        .then(() => pollProgress("{{ url_for('progress', job_id=job_id) if job_id else '' }}"))
+        .catch(() => { message.textContent = "Analysis could not be started."; });
+    });
+    function pollProgress(url) {
+      fetch(url).then(response => response.json()).then(data => {
+        document.getElementById("progress-bar").style.width = data.progress + "%";
+        document.getElementById("progress-message").textContent = data.message || "";
+        if (data.status === "complete") window.location.href = "{{ request.url_root }}results/" + data.result_id;
+        else if (data.status === "error") document.getElementById("progress-message").textContent = data.error;
+        else setTimeout(() => pollProgress(url), 700);
+      });
+    }
+    document.querySelectorAll(".arrow-toggle").forEach((button) => {
+      button.addEventListener("click", () => {
+        let next = button.closest("tr").nextElementSibling;
+        while (next && next.classList.contains("alternative-row")) {
+          next.classList.toggle("visible"); next = next.nextElementSibling;
+        }
+        button.classList.toggle("open");
+      });
+    });
+    document.querySelectorAll(".confirm-alternative").forEach(function (button) {
+      button.addEventListener("click", async function () {
+        const row = button.closest("tr");
+        const mainRow = document.querySelector('tr[data-row-index="' + row.dataset.parentIndex + '"]');
+        const rowIndex = Number(mainRow.dataset.rowIndex);
+        button.disabled = true;
+        const siblingAlternatives = [...mainRow.parentNode.querySelectorAll(
+          'tr.alternative-row[data-parent-index="' + row.dataset.parentIndex + '"]'
+        )];
+        const alternativeIndex = siblingAlternatives.indexOf(row);
+        const response = await fetch("{{ url_for('choose', result_id=result_id, row_index=999999) if result_id else '' }}".replace("999999", rowIndex), {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({alternative_index: alternativeIndex})
+        });
+        const data = await response.json();
+        if (!response.ok) { alert(data.error || "Could not confirm selection."); button.disabled = false; return; }
+        window.location.reload();
+      });
+    });
+    document.querySelectorAll(".confirm-review").forEach(function (button) {
+      button.addEventListener("click", async function () {
+        const row = button.closest("tr");
+        button.disabled = true;
+        const response = await fetch("{{ url_for('confirm_review', result_id=result_id, row_index=999999) if result_id else '' }}".replace("999999", row.dataset.rowIndex), {method: "POST"});
+        const data = await response.json();
+        if (!response.ok) {
+          alert(data.error || "Could not confirm item.");
+          button.disabled = false;
+          return;
+        }
+        window.location.reload();
+      });
     });
   </script>
 </body>

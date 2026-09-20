@@ -27,7 +27,7 @@ def extract_price_float(raw_price_str: str) -> float:
     matches = re.findall(r"\d[\d,]*(?:\.\d+)?", str(raw_price_str))
     numbers = [float(value.replace(",", "")) for value in matches]
 
-    valid_prices = [n for n in numbers if 20 <= n <= 100000]
+    valid_prices = [n for n in numbers if 0 < n <= 100000]
     return valid_prices[0] if valid_prices else 0.0
 
 
@@ -57,6 +57,11 @@ def normalize_quotes(
     Return one result for every candidate. Preserve each candidate_id exactly.
     Set matched_title to the candidate's clean product title.
     Set spec_confidence to High when the title matches the requested item.
+    Do not mark an accessory, heatsink, bracket, cable, breakout board,
+    development board, or adapter as High when the requested item is the
+    underlying component.
+    A product sold as a multi-piece pack is still a match, but preserve its
+    pack wording in matched_title.
     If no extra specifications were provided, do not invent or require any.
     If extra specifications were provided, use them as matching requirements.
     Return only valid JSON in this shape:
