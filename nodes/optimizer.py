@@ -29,6 +29,9 @@ def calculate_optimal_purchases(quotes: list[VendorQuote], bom_items: list[BOMIt
     part_groups = defaultdict(list)
     for q in available_quotes:
         part_groups[q.part_name].append(q)
+    review_groups = defaultdict(list)
+    for q in review_quotes:
+        review_groups[q.part_name].append(q)
 
     selected = []
     alternatives = {}
@@ -36,7 +39,7 @@ def calculate_optimal_purchases(quotes: list[VendorQuote], bom_items: list[BOMIt
         group.sort(key=_quote_total)
         best_quote = group[0]
         selected.append(best_quote)
-        alternatives[best_quote.part_name] = group[1:3]
+        alternatives[best_quote.part_name] = (group[1:3] + review_groups[best_quote.part_name])[:2]
 
     item_total = sum(_quote_total(q) for q in selected)
     shipping_total = 0.0

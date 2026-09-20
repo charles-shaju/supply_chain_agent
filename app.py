@@ -78,6 +78,7 @@ def plan_rows(plan):
                     "total_price": alternative.purchase_total
                     or alternative.unit_price * alternative.required_quantity,
                     "url": alternative.url,
+                    "confidence": alternative.spec_confidence,
                 }
                 for alternative in plan.alternatives.get(quote.part_name, [])
             ],

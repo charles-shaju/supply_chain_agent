@@ -82,7 +82,7 @@
             <td>{{ alternative.vendor }}</td>
             <td>₹{{ "{:,.2f}".format(alternative.unit_price) }}</td>
             <td>₹{{ "{:,.2f}".format(alternative.total_price) }}</td>
-            <td><span class="badge">Alternative</span></td><td>High</td>
+            <td><span class="badge">Alternative</span></td><td>{{ alternative.confidence or "High" }}</td>
             <td><a href="{{ alternative.url }}" target="_blank" rel="noopener">Buy now ↗</a>
               <button class="confirm-alternative" type="button">Confirm</button>
             </td>
@@ -98,22 +98,19 @@
   </main>
   <script>
     const form = document.getElementById("bom-form");
+    const activeJobUrl = {{ url_for('progress', job_id=job_id)|tojson if job_id else 'null' }};
     form.addEventListener("submit", function (event) {
       const button = document.getElementById("analyze-button");
+      if (activeJobUrl) {
+        event.preventDefault();
+        return;
+      }
       button.disabled = true;
       button.classList.add("loading");
       const progress = document.getElementById("progress-bar");
       const message = document.getElementById("progress-message");
       progress.style.width = "2%";
       message.textContent = "Starting analysis…";
-      {% if not job_id %}
-      return;
-      {% endif %}
-      event.preventDefault();
-      fetch(form.action, {method: "POST", body: new FormData(form)})
-        .then(response => response.text())
-        .then(() => pollProgress("{{ url_for('progress', job_id=job_id) if job_id else '' }}"))
-        .catch(() => { message.textContent = "Analysis could not be started."; });
     });
     function pollProgress(url) {
       fetch(url).then(response => response.json()).then(data => {
@@ -123,6 +120,11 @@
         else if (data.status === "error") document.getElementById("progress-message").textContent = data.error;
         else setTimeout(() => pollProgress(url), 700);
       });
+    }
+    if (activeJobUrl) {
+      document.getElementById("analyze-button").disabled = true;
+      document.getElementById("analyze-button").classList.add("loading");
+      pollProgress(activeJobUrl);
     }
     document.querySelectorAll(".arrow-toggle").forEach((button) => {
       button.addEventListener("click", () => {

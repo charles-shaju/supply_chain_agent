@@ -31,6 +31,39 @@ def extract_price_float(raw_price_str: str) -> float:
     return valid_prices[0] if valid_prices else 0.0
 
 
+def _tokens(value: str) -> set[str]:
+    return set(re.findall(r"[a-z]+|\d+(?:\.\d+)?", value.lower()))
+
+
+def _deterministic_confidence(
+    title: str,
+    target_item: str,
+    target_specs: str,
+) -> str:
+    """Keep obvious matches usable when the normalizer service is unavailable."""
+    title_tokens = _tokens(title)
+    requested_tokens = _tokens(f"{target_item} {target_specs}")
+    item_tokens = _tokens(target_item)
+    excluded = {
+        "accessory", "adapter", "board", "breakout", "bracket", "cable",
+        "devkit", "development", "heatsink", "module", "mount", "wire",
+    }
+    if title_tokens & excluded and not (title_tokens & item_tokens) >= {"board"}:
+        return "Low"
+    required_numbers = {token for token in requested_tokens if token[0].isdigit()}
+    if not required_numbers.issubset(title_tokens):
+        return "Low"
+    meaningful_item_tokens = {
+        token for token in item_tokens if len(token) > 1 and not token.isdigit()
+    }
+    if meaningful_item_tokens and (
+        len(meaningful_item_tokens & title_tokens)
+        < max(1, len(meaningful_item_tokens) - 1)
+    ):
+        return "Low"
+    return "High"
+
+
 def normalize_quotes(
     raw_products: list[dict],
     target_item: str,
@@ -74,26 +107,35 @@ def normalize_quotes(
 
     try:
         batch = batch_structured_llm.invoke(prompt)
-        results = {
-            result.candidate_id: (
-                result.matched_title,
-                "High" if result.spec_confidence == "High" else "Low",
+        results = {}
+        for result in batch.results:
+            confidence = (
+                "High"
+                if str(result.spec_confidence).strip().lower() == "high"
+                else "Low"
             )
-            for result in batch.results
-        }
+            results[result.candidate_id] = (result.matched_title, confidence)
         expected_ids = {candidate["candidate_id"] for candidate in candidates}
         if set(results) != expected_ids:
-            raise ValueError(
-                f"Normalization response IDs did not match candidates: "
-                f"expected {expected_ids}, received {set(results)}"
-            )
+            missing_ids = expected_ids - set(results)
+            by_id = {candidate["candidate_id"]: candidate for candidate in candidates}
+            for candidate_id in missing_ids:
+                candidate = by_id[candidate_id]
+                results[candidate_id] = (
+                    candidate["title"],
+                    _deterministic_confidence(
+                        candidate["title"], target_item, target_specs
+                    ),
+                )
         return results
     except Exception as exc:
         print(f"[Normalizer Fallback] Batch failed for {target_item}: {exc}")
         return {
             candidate["candidate_id"]: (
                 candidate["title"],
-                "Low",
+                _deterministic_confidence(
+                    candidate["title"], target_item, target_specs
+                ),
             )
             for candidate in candidates
         }
