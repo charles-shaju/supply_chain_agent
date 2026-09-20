@@ -9,3 +9,13 @@ services:
         sync: false
       - key: GROQ_MODEL
         value: openai/gpt-oss-120b
+      - key: MAX_BOM_ROWS
+        value: "25"
+      - key: MAX_CONCURRENT_JOBS
+        value: "1"
+      - key: SCRAPER_TIMEOUT_MS
+        value: "10000"
+      - key: SCRAPER_ATTEMPTS
+        value: "1"
+      - key: SCRAPER_SETTLE_MS
+        value: "200"

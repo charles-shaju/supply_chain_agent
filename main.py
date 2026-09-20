@@ -2,6 +2,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import asyncio
+import inspect
 import os
 import pandas as pd
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import TypedDict, List, BinaryIO, Callable
 from langgraph.graph import StateGraph, START, END
 from schemas import BOMItem, VendorQuote, OptimizationPlan
 from tools.scrapers import (
+    BrowserSession,
     scrape_amazon,
     scrape_etstore,
     scrape_flyrobo,
@@ -283,57 +285,88 @@ def ingest_bom_node(_state: SourcingState):
 
 async def scrape_vendors_node(state: SourcingState):
     all_quotes: List[VendorQuote] = []
-    
-    total_items = len(state["bom_items"])
-    for item_index, item in enumerate(state["bom_items"], start=1):
-        print(f"\n[Agent] Fetching live data for: {item.part_name}")
-        
-        scraper_tasks = [
-            scrape_robu(item.part_name),
-            scrape_robocraze(item.part_name),
-            scrape_etstore(item.part_name),
-            scrape_amazon(item.part_name),
-            scrape_flyrobo(item.part_name),
-            scrape_sunrom(item.part_name),
-        ]
+    search_cache: dict[str, list[dict]] = {}
 
-        raw_results = await asyncio.gather(*scraper_tasks)
-        combined_raw = [
-            raw
-            for vendor_results in raw_results
-            for raw in vendor_results
-            if _is_candidate_relevant(raw["title"], item.part_name)
-        ]
-        
-        # Normalize all candidates for this item in one Groq request.
-        normalized = normalize_quotes(combined_raw, item.part_name, item.specs)
-        for index, raw in enumerate(combined_raw):
-            candidate_id = f"{raw['vendor']}-{index}"
-            matched_title, confidence = normalized[candidate_id]
-            definite_price = extract_price_float(raw["raw_price"])
-            if definite_price <= 0:
-                continue
-            pack_size = _pack_size(raw["title"])
-            required_packs = math.ceil(item.quantity / pack_size)
-            purchase_total = definite_price * required_packs
-            quote = VendorQuote(
-                vendor_name=raw["vendor"],
-                part_name=item.part_name,
-                matched_title=matched_title,
-                unit_price=purchase_total / item.quantity,
-                in_stock=raw["in_stock"],
-                shipping_cost=0.0,
-                url=raw["url"],
-                required_quantity=item.quantity,
-                pack_size=pack_size,
-                purchase_total=purchase_total,
-                spec_confidence=confidence,
-            )
-            # Retain scrapers' metadata
-            all_quotes.append(quote)
-        callback = state.get("progress_callback")
-        if callback:
-            callback(item_index, total_items)
+    scraper_functions = [
+        scrape_robu,
+        scrape_robocraze,
+        scrape_etstore,
+        scrape_amazon,
+        scrape_flyrobo,
+        scrape_sunrom,
+    ]
+    total_items = len(state["bom_items"])
+    async with BrowserSession() as browser_session:
+        for item_index, item in enumerate(state["bom_items"], start=1):
+            print(f"\n[Agent] Fetching live data for: {item.part_name}")
+
+            cache_key = item.part_name.strip().casefold()
+            if cache_key not in search_cache:
+                vendor_results = []
+                for scraper in scraper_functions:
+                    try:
+                        if "session" in inspect.signature(scraper).parameters:
+                            result = await scraper(
+                                item.part_name, session=browser_session
+                            )
+                        else:
+                            # Keep compatibility with simple test/custom scrapers.
+                            result = await scraper(item.part_name)
+                        vendor_results.append(result)
+                    except Exception as exc:
+                        vendor_results.append(exc)
+                search_cache[cache_key] = [
+                    raw
+                    for result in vendor_results
+                    if isinstance(result, list)
+                    for raw in result
+                ]
+                failed_vendors = [
+                    type(result).__name__
+                    for result in vendor_results
+                    if isinstance(result, Exception)
+                ]
+                if failed_vendors:
+                    print(
+                        f"[Scraper] {len(failed_vendors)} vendor request(s) failed "
+                        f"for {item.part_name}: {', '.join(failed_vendors)}"
+                    )
+            else:
+                print(f"[Scraper] Reusing cached vendor results for: {item.part_name}")
+            combined_raw = [
+                raw
+                for raw in search_cache[cache_key]
+                if _is_candidate_relevant(raw["title"], item.part_name)
+            ]
+
+            # Normalize all candidates for this item in one Groq request.
+            normalized = normalize_quotes(combined_raw, item.part_name, item.specs)
+            for index, raw in enumerate(combined_raw):
+                candidate_id = f"{raw['vendor']}-{index}"
+                matched_title, confidence = normalized[candidate_id]
+                definite_price = extract_price_float(raw["raw_price"])
+                if definite_price <= 0:
+                    continue
+                pack_size = _pack_size(raw["title"])
+                required_packs = math.ceil(item.quantity / pack_size)
+                purchase_total = definite_price * required_packs
+                quote = VendorQuote(
+                    vendor_name=raw["vendor"],
+                    part_name=item.part_name,
+                    matched_title=matched_title,
+                    unit_price=purchase_total / item.quantity,
+                    in_stock=raw["in_stock"],
+                    shipping_cost=0.0,
+                    url=raw["url"],
+                    required_quantity=item.quantity,
+                    pack_size=pack_size,
+                    purchase_total=purchase_total,
+                    spec_confidence=confidence,
+                )
+                all_quotes.append(quote)
+            callback = state.get("progress_callback")
+            if callback:
+                callback(item_index, total_items)
 
     return {"quotes": all_quotes}
 

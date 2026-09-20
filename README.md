@@ -135,7 +135,25 @@ MAX_BOM_ROWS=1000
 JOB_TTL_SECONDS=3600
 RESULT_TTL_SECONDS=3600
 MAX_CONCURRENT_JOBS=1
+SCRAPER_TIMEOUT_MS=10000
+SCRAPER_ATTEMPTS=1
+SCRAPER_SETTLE_MS=200
+SCRAPER_CONCURRENCY=1
 ```
+
+The scraper defaults are tuned to finish faster on hosted instances. Increase
+`SCRAPER_TIMEOUT_MS` or set `SCRAPER_ATTEMPTS=2` if a vendor frequently needs
+more time and occasional missed results are preferable to faster completion.
+
+On the 512 MB Render tier, vendor searches are intentionally processed one at
+a time to keep peak Chromium memory usage bounded. This is slower than running
+all vendors concurrently, but prevents the service from being killed by the
+platform's memory limit.
+
+Each analysis reuses one Chromium browser and creates a short-lived context and
+page for each vendor request. `SCRAPER_CONCURRENCY=1` is the memory-safe
+default; increase it only when the host has enough memory for concurrent
+Playwright pages.
 
 ### Run locally
 

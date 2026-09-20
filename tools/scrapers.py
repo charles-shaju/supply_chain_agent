@@ -1,4 +1,5 @@
 import asyncio
+import os
 import re
 from bs4 import BeautifulSoup
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -6,56 +7,108 @@ from playwright.async_api import async_playwright
 from typing import List, Dict
 from urllib.parse import quote_plus
 
-async def fetch_page_html(url: str, attempts: int = 2) -> str:
-    """Fetch page HTML with retries for slow or partially blocked vendor pages."""
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
-        context = await browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        )
-        page = await context.new_page()
+FETCH_TIMEOUT_MS = int(os.getenv("SCRAPER_TIMEOUT_MS", "10000"))
+FETCH_ATTEMPTS = int(os.getenv("SCRAPER_ATTEMPTS", "1"))
+FETCH_SETTLE_MS = int(os.getenv("SCRAPER_SETTLE_MS", "200"))
+SCRAPER_CONCURRENCY = max(1, int(os.getenv("SCRAPER_CONCURRENCY", "1")))
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
 
-        async def handle_route(route):
-            if route.request.resource_type in {"image", "font", "media"}:
-                await route.abort()
-            else:
-                await route.continue_()
 
-        await page.route("**/*", handle_route)
+class BrowserSession:
+    """Own one Chromium process and close every request resource deterministically."""
+
+    def __init__(self, max_concurrency: int = SCRAPER_CONCURRENCY):
+        self.max_concurrency = max(1, max_concurrency)
+        self._semaphore = asyncio.Semaphore(self.max_concurrency)
+        self._playwright = None
+        self.browser = None
+
+    async def __aenter__(self):
+        self._playwright = await async_playwright().start()
         try:
-            for attempt in range(1, attempts + 1):
-                try:
-                    await page.goto(
-                        url,
-                        wait_until="domcontentloaded",
-                        timeout=30000,
-                    )
-                    await page.wait_for_timeout(1500)
-                    return await page.content()
-                except PlaywrightTimeoutError as exc:
-                    if attempt == attempts:
-                        # Some stores expose usable product markup before all
-                        # navigation events complete.
-                        try:
-                            html = await page.content()
-                            if html and len(html) > 500:
-                                print(
-                                    f"Timeout loading {url}; using partial page content"
-                                )
-                                return html
-                        except Exception:
-                            pass
-                        print(f"Timeout loading {url} after {attempts} attempts: {exc}")
-                    else:
-                        print(
-                            f"Retrying {url} after timeout "
-                            f"({attempt}/{attempts})"
-                        )
-        except Exception as exc:
-            print(f"Error fetching {url}: {exc}")
+            self.browser = await self._playwright.chromium.launch(headless=True)
+        except Exception:
+            await self._playwright.stop()
+            self._playwright = None
+            raise
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        try:
+            if self.browser is not None:
+                await self.browser.close()
         finally:
-            await browser.close()
-        return ""
+            self.browser = None
+            if self._playwright is not None:
+                await self._playwright.stop()
+                self._playwright = None
+
+    async def fetch_page_html(self, url: str, attempts: int = FETCH_ATTEMPTS) -> str:
+        if self.browser is None:
+            raise RuntimeError("BrowserSession must be used as an async context manager")
+
+        async with self._semaphore:
+            context = None
+            page = None
+
+            async def handle_route(route):
+                if route.request.resource_type in {"image", "font", "media"}:
+                    await route.abort()
+                else:
+                    await route.continue_()
+
+            try:
+                context = await self.browser.new_context(user_agent=DEFAULT_USER_AGENT)
+                page = await context.new_page()
+                await page.route("**/*", handle_route)
+                for attempt in range(1, attempts + 1):
+                    try:
+                        await page.goto(
+                            url,
+                            wait_until="domcontentloaded",
+                            timeout=FETCH_TIMEOUT_MS,
+                        )
+                        await page.wait_for_timeout(FETCH_SETTLE_MS)
+                        return await page.content()
+                    except PlaywrightTimeoutError as exc:
+                        if attempt == attempts:
+                            try:
+                                html = await page.content()
+                                if html and len(html) > 500:
+                                    print(
+                                        f"Timeout loading {url}; using partial page content"
+                                    )
+                                    return html
+                            except Exception:
+                                pass
+                            print(f"Timeout loading {url} after {attempts} attempts: {exc}")
+                        else:
+                            print(f"Retrying {url} after timeout ({attempt}/{attempts})")
+            except Exception as exc:
+                print(f"Error fetching {url}: {exc}")
+            finally:
+                try:
+                    if page is not None:
+                        await page.close()
+                finally:
+                    if context is not None:
+                        await context.close()
+            return ""
+
+
+async def fetch_page_html(
+    url: str,
+    attempts: int = FETCH_ATTEMPTS,
+    session: BrowserSession | None = None,
+) -> str:
+    """Fetch HTML, optionally using a browser shared by an analysis/job."""
+    if session is not None:
+        return await session.fetch_page_html(url, attempts)
+    async with BrowserSession() as owned_session:
+        return await owned_session.fetch_page_html(url, attempts)
 
 # ---------------- ROBU SCRAPER ---------------- #
 
@@ -93,11 +146,11 @@ def parse_robu_results(html: str, search_query: str) -> List[Dict]:
         
     return products
 
-async def scrape_robu(search_query: str) -> List[Dict]:
+async def scrape_robu(search_query: str, *, session: BrowserSession | None = None) -> List[Dict]:
     formatted_query = quote_plus(search_query)
     url = f"https://robu.in/?s={formatted_query}&post_type=product"
     print(f"Scraping Robu.in for: {search_query}")
-    html = await fetch_page_html(url)
+    html = await fetch_page_html(url, session=session)
     return parse_robu_results(html, search_query) if html else []
 
 # ---------------- ROBOCRAZE SCRAPER ---------------- #
@@ -163,11 +216,11 @@ def parse_robocraze_results(html: str, search_query: str) -> List[Dict]:
         })
         
     return products
-async def scrape_robocraze(search_query: str) -> List[Dict]:
+async def scrape_robocraze(search_query: str, *, session: BrowserSession | None = None) -> List[Dict]:
     formatted_query = quote_plus(search_query)
     url = f"https://robocraze.com/search?q={formatted_query}"
     print(f"Scraping Robocraze for: {search_query}")
-    html = await fetch_page_html(url)
+    html = await fetch_page_html(url, session=session)
     return parse_robocraze_results(html, search_query) if html else []
 
 
@@ -234,10 +287,10 @@ def parse_etstore_results(html: str, search_query: str) -> List[Dict]:
     return products
 
 
-async def scrape_etstore(search_query: str) -> List[Dict]:
+async def scrape_etstore(search_query: str, *, session: BrowserSession | None = None) -> List[Dict]:
     url = f"https://www.etstore.in/search?q={quote_plus(search_query)}"
     print(f"Scraping ET Store for: {search_query}")
-    html = await fetch_page_html(url)
+    html = await fetch_page_html(url, session=session)
     return parse_etstore_results(html, search_query) if html else []
 
 
@@ -291,10 +344,10 @@ def parse_amazon_results(html: str, search_query: str) -> List[Dict]:
     return products
 
 
-async def scrape_amazon(search_query: str) -> List[Dict]:
+async def scrape_amazon(search_query: str, *, session: BrowserSession | None = None) -> List[Dict]:
     url = f"https://www.amazon.in/s?k={quote_plus(search_query)}"
     print(f"Scraping Amazon.in for: {search_query}")
-    html = await fetch_page_html(url)
+    html = await fetch_page_html(url, session=session)
     return parse_amazon_results(html, search_query) if html else []
 
 def parse_flyrobo_results(html: str, search_query: str) -> List[Dict]:
@@ -322,13 +375,13 @@ def parse_flyrobo_results(html: str, search_query: str) -> List[Dict]:
     return products
 
 
-async def scrape_flyrobo(search_query: str) -> List[Dict]:
+async def scrape_flyrobo(search_query: str, *, session: BrowserSession | None = None) -> List[Dict]:
     url = (
         "https://www.flyrobo.in/catalogsearch/result/?q="
         f"{quote_plus(search_query)}"
     )
     print(f"Scraping Flyrobo for: {search_query}")
-    html = await fetch_page_html(url)
+    html = await fetch_page_html(url, session=session)
     return parse_flyrobo_results(html, search_query) if html else []
 
 
@@ -365,10 +418,10 @@ def parse_sunrom_results(html: str, search_query: str) -> List[Dict]:
     return products
 
 
-async def scrape_sunrom(search_query: str) -> List[Dict]:
+async def scrape_sunrom(search_query: str, *, session: BrowserSession | None = None) -> List[Dict]:
     url = f"https://www.sunrom.com/search/index?q={quote_plus(search_query)}"
     print(f"Scraping Sunrom for: {search_query}")
-    html = await fetch_page_html(url)
+    html = await fetch_page_html(url, session=session)
     return parse_sunrom_results(html, search_query) if html else []
 
 
