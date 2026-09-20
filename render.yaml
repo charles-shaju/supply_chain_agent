@@ -2,7 +2,7 @@ services:
   - type: web
     name: component-sourcing
     runtime: python
-    buildCommand: pip install -r requirements.txt && PLAYWRIGHT_BROWSERS_PATH=0 python -m playwright install chromium
+    buildCommand: bash render-build.sh
     startCommand: gunicorn --workers 1 --threads 1 --timeout 180 app:app
     healthCheckPath: /
     envVars:

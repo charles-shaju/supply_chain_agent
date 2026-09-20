@@ -185,9 +185,17 @@ The repository includes [render.yaml](./render.yaml) for Render Blueprint deploy
 6. Deploy.
 
 The deployment installs Chromium into the same Python environment used by the
-application and starts. Render's Python runtime supplies the system libraries
-needed by the browser, so the build does not use Playwright's `--with-deps`
-option:
+application. Render's Python runtime supplies the system libraries needed by
+the browser, so the build does not use Playwright's `--with-deps` option.
+
+The build is defined in [render-build.sh](./render-build.sh):
+
+```bash
+python -m pip install -r requirements.txt
+PLAYWRIGHT_BROWSERS_PATH=0 python -m playwright install chromium
+```
+
+The service starts with:
 
 ```bash
 gunicorn --workers 1 --threads 1 --timeout 180 app:app
