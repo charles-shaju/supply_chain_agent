@@ -262,4 +262,5 @@ The tests cover BOM parsing, quantity validation, pack-aware totals, alternative
 
 ## License
 
-No license has been specified yet. Add a license file before distributing or accepting external contributions.
+Nil
+
